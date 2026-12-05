@@ -1,0 +1,78 @@
+name: Deploy
+
+# Solo la rama main despliega hacia AWS.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+  ESTUDIANTE: Andres-Salas-0192164
+  REPO_WEB: Andressalasf/cloud-examen-final-web-0192164-0192163
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    # El environment aws solo acepta despliegues desde main.
+    environment: aws
+
+    steps:
+      - name: Checkout CloudFormation
+        uses: actions/checkout@v4
+
+      - name: Checkout proyecto web
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REPO_WEB }}
+          path: web
+
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Cada step espera a que su stack termine. Si uno falla, los siguientes no se ejecutan.
+
+      - name: Deploy S3 Stack
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="s3-$(echo "$ESTUDIANTE" | tr '[:upper:]' '[:lower:]')-${ACCOUNT_ID}"
+          aws cloudformation deploy \
+            --stack-name "S3-${ESTUDIANTE}" \
+            --template-file templates/s3.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE" NombreBucket="$BUCKET" \
+            --no-fail-on-empty-changeset
+          echo "BUCKET=$BUCKET" >> "$GITHUB_ENV"
+
+      - name: Upload App to S3
+        run: |
+          cd web
+          zip -r ../codecomp-web.zip index.html css js img
+          cd ..
+          aws s3 cp codecomp-web.zip "s3://${BUCKET}/app/codecomp-web.zip"
+          # Carpetas de logs que usan las instancias EC2.
+          aws s3api put-object --bucket "$BUCKET" --key logs/deploy/
+          aws s3api put-object --bucket "$BUCKET" --key logs/debug/
+
+      - name: Deploy IAM Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "IAM-${ESTUDIANTE}" \
+            --template-file templates/iam.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy Security Stack
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+          aws cloudformation deploy \
+            --stack-name "SecurityGroups-${ESTUDIANTE}" \
+            --template-file templates/security.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE" VpcId="$VPC_ID" \
+            --no-fail-on-empty-changeset
