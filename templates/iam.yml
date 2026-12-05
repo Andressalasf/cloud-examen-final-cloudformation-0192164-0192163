@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 2 - IAM Security. Politica, rol e Instance Profile para que las
+  instancias EC2 descarguen la aplicacion y guarden sus logs en S3,
+  con el principio de minimo privilegio.
+
+Parameters:
+  Estudiante:
+    Type: String
+    Description: Nombre y apellido del estudiante para nombrar los recursos (ej. Nombre-Apellido).
+
+Resources:
+  PoliticaS3:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub 'Policy-S3-${Estudiante}'
+      Description: Descarga de la aplicacion desde app/ y carga de logs en logs/.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DescargarAplicacion
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub
+              - '${BucketArn}/app/*'
+              - BucketArn: !ImportValue
+                  Fn::Sub: 'S3-${Estudiante}-BucketArn'
+          - Sid: GuardarLogs
+            Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub
+              - '${BucketArn}/logs/*'
+              - BucketArn: !ImportValue
+                  Fn::Sub: 'S3-${Estudiante}-BucketArn'
+
+  RolEC2:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'Role-EC2-${Estudiante}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref PoliticaS3
+      Tags:
+        - Key: Name
+          Value: !Sub 'Role-EC2-${Estudiante}'
+
+  InstanceProfileEC2:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub 'InstanceProfile-EC2-${Estudiante}'
+      Roles:
+        - !Ref RolEC2
+
+Outputs:
+  PolicyArn:
+    Description: ARN de la politica IAM.
+    Value: !Ref PoliticaS3
+    Export:
+      Name: !Sub 'IAM-${Estudiante}-PolicyArn'
+  RoleName:
+    Description: Nombre del rol IAM de las instancias EC2.
+    Value: !Ref RolEC2
+    Export:
+      Name: !Sub 'IAM-${Estudiante}-RoleName'
+  RoleArn:
+    Description: ARN del rol IAM de las instancias EC2.
+    Value: !GetAtt RolEC2.Arn
+  InstanceProfileName:
+    Description: Nombre del Instance Profile para asociar a las EC2.
+    Value: !Ref InstanceProfileEC2
+    Export:
+      Name: !Sub 'IAM-${Estudiante}-InstanceProfileName'
+  InstanceProfileArn:
+    Description: ARN del Instance Profile.
+    Value: !GetAtt InstanceProfileEC2.Arn
+    Export:
+      Name: !Sub 'IAM-${Estudiante}-InstanceProfileArn'
