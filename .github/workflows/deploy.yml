@@ -16,6 +16,8 @@ jobs:
     name: Deploy
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    # El environment aws solo acepta despliegues desde main.
+    environment: aws
 
     steps:
       - name: Checkout CloudFormation
