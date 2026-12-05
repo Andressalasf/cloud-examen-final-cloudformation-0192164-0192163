@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  AWS_REGION: __REGION__
+  AWS_REGION: us-east-1
   ESTUDIANTE: Andres-Salas-0192164
   REPO_WEB: Andressalasf/cloud-examen-final-web-0192164-0192163
 
