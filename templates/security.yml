@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 3 - Security. Security Groups de la infraestructura: uno para la
+  instancia EC2 publica y otro para el Application Load Balancer.
+
+Parameters:
+  Estudiante:
+    Type: String
+    Description: Nombre y apellido del estudiante para nombrar los recursos (ej. Nombre-Apellido).
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde se crean los Security Groups.
+
+Resources:
+  SecurityGroupALB:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub 'SG-ALB-${Estudiante}'
+      GroupDescription: Trafico HTTP desde internet hacia el Application Load Balancer.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP desde internet
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-ALB-${Estudiante}'
+
+  SecurityGroupEC2:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub 'SG-EC2-${Estudiante}'
+      GroupDescription: Trafico HTTP hacia la instancia EC2 publica y desde el ALB.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP desde internet (EC2 publica con Elastic IP)
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: HTTP desde el Application Load Balancer
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref SecurityGroupALB
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-EC2-${Estudiante}'
+
+Outputs:
+  SecurityGroupALBId:
+    Description: ID del Security Group del ALB.
+    Value: !Ref SecurityGroupALB
+    Export:
+      Name: !Sub 'SecurityGroups-${Estudiante}-ALB'
+  SecurityGroupEC2Id:
+    Description: ID del Security Group de la EC2.
+    Value: !Ref SecurityGroupEC2
+    Export:
+      Name: !Sub 'SecurityGroups-${Estudiante}-EC2'
+  VpcId:
+    Description: VPC de los Security Groups.
+    Value: !Ref VpcId
+    Export:
+      Name: !Sub 'SecurityGroups-${Estudiante}-VpcId'
