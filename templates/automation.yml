@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 6 - Automatizacion y Escalabilidad Programada. Acciones programadas
+  del Auto Scaling Group y version 2 del Launch Template creada con un
+  Custom Resource respaldado por Lambda.
+
+Parameters:
+  Estudiante:
+    Type: String
+    Default: Javier-Quintero-0192163
+    Description: Nombre y apellido del estudiante para nombrar los recursos (ej. Nombre-Apellido).
+
+Resources:
+  # Horarios en UTC (Colombia es UTC-5). Siempre entre 1 y 4 instancias.
+  IncrementoManana:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
+      Recurrence: '0 13 * * *'
+      MinSize: 1
+      MaxSize: 4
+      DesiredCapacity: 3
+
+  IncrementoTarde:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
+      Recurrence: '0 18 * * *'
+      MinSize: 1
+      MaxSize: 4
+      DesiredCapacity: 4
+
+  ReduccionNoche:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
+      Recurrence: '0 23 * * *'
+      MinSize: 1
+      MaxSize: 4
+      DesiredCapacity: 2
+
+  ReduccionMadrugada:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
+      Recurrence: '0 4 * * *'
+      MinSize: 1
+      MaxSize: 4
+      DesiredCapacity: 1
+
+  RolLambdaAutomation:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'Role-Lambda-Automation-${Estudiante}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub 'Policy-Lambda-Automation-${Estudiante}'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: LaunchTemplateYASG
+                Effect: Allow
+                Action:
+                  - ec2:CreateLaunchTemplateVersion
+                  - ec2:DescribeLaunchTemplateVersions
+                  - ec2:RunInstances
+                  - ec2:CreateTags
+                  - autoscaling:UpdateAutoScalingGroup
+                  - autoscaling:StartInstanceRefresh
+                  - autoscaling:DescribeAutoScalingGroups
+                Resource: '*'
+              # Solo puede pasar el rol de las instancias EC2.
+              - Sid: PasarRolEC2
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub
+                  - 'arn:aws:iam::${AWS::AccountId}:role/${RolEC2}'
+                  - RolEC2: !ImportValue 'IAM-Andres-Salas-0192164-RoleName'
+      Tags:
+        - Key: Name
+          Value: !Sub 'Role-Lambda-Automation-${Estudiante}'
+
+  FuncionLaunchTemplateV2:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'Lambda-LTv2-${Estudiante}'
+      Description: Crea la version 2 del Launch Template y actualiza el ASG.
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 120
+      Role: !GetAtt RolLambdaAutomation.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub 'Lambda-LTv2-${Estudiante}'
+      Code:
+        ZipFile: |
+          import base64
+          import boto3
+          import cfnresponse
+
+          # UserData v2: igual al v1, pero status.html dice Version: v2.
+          USER_DATA = """#!/bin/bash
+          exec > >(tee -a /var/log/deploy-app.log) 2>&1
+          dnf install -y httpd unzip
+          systemctl enable --now httpd
+          TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+          INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+          IP_PRIVADA=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+          aws s3 cp "s3://__BUCKET__/app/codecomp-web.zip" /tmp/codecomp-web.zip
+          unzip -o /tmp/codecomp-web.zip -d /var/www/html/
+          cat > /var/www/html/status.html <<EOF
+          <!DOCTYPE html>
+          <html lang="es">
+          <head><meta charset="utf-8"><title>Estado - ASG-__ESTUDIANTE__</title></head>
+          <body>
+            <h1>Despliegue OK</h1>
+            <p>Version: v2</p>
+            <p>Instance ID: $INSTANCE_ID</p>
+            <p>IP privada: $IP_PRIVADA</p>
+            <p>Fecha: $(date)</p>
+          </body>
+          </html>
+          EOF
+          FECHA=$(date +%Y%m%d-%H%M%S)
+          aws s3 cp /var/log/deploy-app.log "s3://__BUCKET__/logs/deploy/asg-$INSTANCE_ID-$FECHA.log"
+          aws s3 cp /var/log/cloud-init-output.log "s3://__BUCKET__/logs/debug/asg-$INSTANCE_ID-$FECHA.log"
+          """
+
+
+          def handler(event, context):
+              fisico = event.get('PhysicalResourceId', 'LTv2')
+              try:
+                  if event['RequestType'] == 'Delete':
+                      # No se borra nada: el LT se elimina con su propio stack.
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, fisico)
+                      return
+                  p = event['ResourceProperties']
+                  ec2 = boto3.client('ec2')
+                  asg = boto3.client('autoscaling')
+                  texto = USER_DATA.replace('__BUCKET__', p['BucketName'])
+                  texto = texto.replace('__ESTUDIANTE__', p['Estudiante'])
+                  r = ec2.create_launch_template_version(
+                      LaunchTemplateId=p['LaunchTemplateId'],
+                      SourceVersion='1',
+                      VersionDescription='v2 - ' + p['Estudiante'],
+                      LaunchTemplateData={'UserData': base64.b64encode(texto.encode()).decode()})
+                  version = str(r['LaunchTemplateVersion']['VersionNumber'])
+                  asg.update_auto_scaling_group(
+                      AutoScalingGroupName=p['ASGName'],
+                      LaunchTemplate={'LaunchTemplateId': p['LaunchTemplateId'], 'Version': version})
+                  try:
+                      asg.start_instance_refresh(
+                          AutoScalingGroupName=p['ASGName'],
+                          Preferences={'MinHealthyPercentage': 50})
+                  except asg.exceptions.InstanceRefreshInProgressFault as e:
+                      print('Ya hay un instance refresh en curso:', e)
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS,
+                                   {'Version': version}, 'LTv2-' + p['ASGName'])
+              except Exception as e:
+                  print('Error:', e)
+                  cfnresponse.send(event, context, cfnresponse.FAILED,
+                                   {'Error': str(e)}, fisico, reason=str(e))
+
+  LaunchTemplateV2:
+    Type: Custom::LaunchTemplateV2
+    Properties:
+      ServiceToken: !GetAtt FuncionLaunchTemplateV2.Arn
+      LaunchTemplateId: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-LaunchTemplateId'
+      ASGName: !ImportValue
+        Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
+      BucketName: !ImportValue 'S3-Andres-Salas-0192164-BucketName'
+      Estudiante: !Ref Estudiante
+
+Outputs:
+  ScheduledActions:
+    Description: Nombres de las 4 acciones programadas del ASG.
+    Value: !Join
+      - ','
+      - - !Ref IncrementoManana
+        - !Ref IncrementoTarde
+        - !Ref ReduccionNoche
+        - !Ref ReduccionMadrugada
+  LaunchTemplateVersion2:
+    Description: Numero de la version 2 del Launch Template.
+    Value: !GetAtt LaunchTemplateV2.Version
+  ASGName:
+    Description: Auto Scaling Group actualizado con la version 2.
+    Value: !ImportValue
+      Fn::Sub: 'ALB-ASG-${Estudiante}-ASGName'
