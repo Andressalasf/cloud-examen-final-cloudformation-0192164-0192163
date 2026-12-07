@@ -1,0 +1,73 @@
+name: Destroy
+
+# Solo manual: un push a main nunca debe borrar la infraestructura.
+on:
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+  ESTUDIANTE: Andres-Salas-0192164
+  ESTUDIANTE2: Javier-Quintero-0192163
+
+jobs:
+  destroy:
+    name: Destroy
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    # El environment aws solo acepta ejecuciones desde main.
+    environment: aws
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Orden inverso al despliegue: cada stack importa exports del anterior.
+      # Cada step espera a que su stack se borre. Si uno falla, los siguientes no se ejecutan.
+
+      - name: Delete Automation Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "Automation-${ESTUDIANTE2}"
+          aws cloudformation wait stack-delete-complete --stack-name "Automation-${ESTUDIANTE2}"
+
+      - name: Delete ALB-ASG Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "ALB-ASG-${ESTUDIANTE2}"
+          aws cloudformation wait stack-delete-complete --stack-name "ALB-ASG-${ESTUDIANTE2}"
+
+      - name: Delete EC2 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "EC2-${ESTUDIANTE2}"
+          aws cloudformation wait stack-delete-complete --stack-name "EC2-${ESTUDIANTE2}"
+
+      - name: Delete Security Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "SecurityGroups-${ESTUDIANTE}"
+          aws cloudformation wait stack-delete-complete --stack-name "SecurityGroups-${ESTUDIANTE}"
+
+      - name: Delete IAM Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "IAM-${ESTUDIANTE}"
+          aws cloudformation wait stack-delete-complete --stack-name "IAM-${ESTUDIANTE}"
+
+      # CloudFormation no borra un bucket con objetos: primero se vacia.
+      - name: Empty S3 Bucket
+        run: |
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "S3-${ESTUDIANTE}" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text 2>/dev/null || true)
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "El stack S3-${ESTUDIANTE} no existe o no tiene bucket. Nada que vaciar."
+          else
+            aws s3 rm "s3://$BUCKET" --recursive
+          fi
+
+      - name: Delete S3 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "S3-${ESTUDIANTE}"
+          aws cloudformation wait stack-delete-complete --stack-name "S3-${ESTUDIANTE}"
