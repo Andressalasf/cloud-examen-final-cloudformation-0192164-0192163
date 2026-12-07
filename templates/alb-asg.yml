@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 5 - Balanceo y Escalabilidad. Launch Template, Application Load
+  Balancer, Target Group, Auto Scaling Group y Warm Pool para servir la
+  aplicacion web con alta disponibilidad.
+
+Parameters:
+  Estudiante:
+    Type: String
+    Default: Javier-Quintero-0192163
+    Description: Nombre y apellido del estudiante para nombrar los recursos (ej. Nombre-Apellido).
+  EstudianteInt1:
+    Type: String
+    Default: Andres-Salas-0192164
+    Description: Identificador del integrante 1, usado para importar sus stacks.
+  Subnets:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Al menos 2 subredes publicas en zonas de disponibilidad distintas.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: Tipo de instancia EC2.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI de Amazon Linux 2023 desde el parametro publico de SSM.
+
+Resources:
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub 'LT-${Estudiante}'
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !ImportValue
+            Fn::Sub: 'IAM-${EstudianteInt1}-InstanceProfileArn'
+        SecurityGroupIds:
+          - !ImportValue
+            Fn::Sub: 'SecurityGroups-${EstudianteInt1}-EC2'
+        # Amazon Linux 2023 exige IMDSv2.
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub 'ASG-${Estudiante}'
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              #!/bin/bash
+              # Toda la salida queda en un log local.
+              exec > >(tee -a /var/log/deploy-app.log) 2>&1
+              echo "Inicio del despliegue: $(date)"
+
+              # Servidor web.
+              dnf install -y httpd unzip
+              systemctl enable --now httpd
+
+              # Metadatos con IMDSv2.
+              TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+              INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: ${!TOKEN}" http://169.254.169.254/latest/meta-data/instance-id)
+              IP_PRIVADA=$(curl -s -H "X-aws-ec2-metadata-token: ${!TOKEN}" http://169.254.169.254/latest/meta-data/local-ipv4)
+
+              # Descarga y publicacion de la aplicacion.
+              aws s3 cp "s3://${Bucket}/app/codecomp-web.zip" /tmp/codecomp-web.zip
+              unzip -o /tmp/codecomp-web.zip -d /var/www/html/
+
+              # Pagina de estado.
+              cat > /var/www/html/status.html <<EOF
+              <!DOCTYPE html>
+              <html lang="es">
+              <head><meta charset="utf-8"><title>Estado - ASG-${Estudiante}</title></head>
+              <body>
+                <h1>Despliegue OK</h1>
+                <p>Version: v1</p>
+                <p>Instance ID: ${!INSTANCE_ID}</p>
+                <p>IP privada: ${!IP_PRIVADA}</p>
+                <p>Fecha: $(date)</p>
+              </body>
+              </html>
+              EOF
+
+              # Logs a S3 con Instance ID y fecha.
+              FECHA=$(date +%Y%m%d-%H%M%S)
+              echo "Fin del despliegue: $(date)"
+              aws s3 cp /var/log/deploy-app.log "s3://${Bucket}/logs/deploy/asg-${!INSTANCE_ID}-${!FECHA}.log"
+              aws s3 cp /var/log/cloud-init-output.log "s3://${Bucket}/logs/debug/asg-${!INSTANCE_ID}-${!FECHA}.log"
+            - Bucket: !ImportValue
+                Fn::Sub: 'S3-${EstudianteInt1}-BucketName'
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'TG-${Estudiante}'
+      Port: 80
+      Protocol: HTTP
+      TargetType: instance
+      VpcId: !ImportValue
+        Fn::Sub: 'SecurityGroups-${EstudianteInt1}-VpcId'
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /index.html
+      Tags:
+        - Key: Name
+          Value: !Sub 'TG-${Estudiante}'
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub 'ALB-${Estudiante}'
+      Scheme: internet-facing
+      Type: application
+      Subnets: !Ref Subnets
+      SecurityGroups:
+        - !ImportValue
+          Fn::Sub: 'SecurityGroups-${EstudianteInt1}-ALB'
+      Tags:
+        - Key: Name
+          Value: !Sub 'ALB-${Estudiante}'
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub 'ASG-${Estudiante}'
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: '1'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier: !Ref Subnets
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      Tags:
+        - Key: Name
+          Value: !Sub 'ASG-${Estudiante}'
+          PropagateAtLaunch: true
+
+  # Instancias pre-inicializadas y detenidas para escalar mas rapido.
+  WarmPool:
+    Type: AWS::AutoScaling::WarmPool
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PoolState: Stopped
+      MinSize: 1
+
+Outputs:
+  ALBDNS:
+    Description: DNS publico del Application Load Balancer.
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-ALBDNS'
+  ALBURL:
+    Description: URL del sitio web a traves del ALB.
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}/'
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-ALBURL'
+  TargetGroupArn:
+    Description: ARN del Target Group.
+    Value: !Ref TargetGroup
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-TargetGroupArn'
+  ASGName:
+    Description: Nombre del Auto Scaling Group.
+    Value: !Ref AutoScalingGroup
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-ASGName'
+  LaunchTemplateId:
+    Description: ID del Launch Template.
+    Value: !Ref LaunchTemplate
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-LaunchTemplateId'
+  LaunchTemplateVersion:
+    Description: Version del Launch Template usada por el ASG.
+    Value: !GetAtt LaunchTemplate.LatestVersionNumber
+    Export:
+      Name: !Sub 'ALB-ASG-${Estudiante}-LaunchTemplateVersion'

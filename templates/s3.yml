@@ -1,0 +1,56 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 1 - S3 Storage. Bucket S3 privado para alojar la aplicacion web (app/)
+  y los logs del despliegue (logs/deploy/ y logs/debug/).
+
+Parameters:
+  Estudiante:
+    Type: String
+    Description: Nombre y apellido del estudiante para nombrar los recursos (ej. Nombre-Apellido).
+  NombreBucket:
+    Type: String
+    Description: Nombre global unico del bucket, en minusculas.
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+
+Resources:
+  BucketApp:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref NombreBucket
+      # Sin acceso publico directo a los objetos.
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Name
+          Value: !Sub 'S3-${Estudiante}'
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket S3.
+    Value: !Ref BucketApp
+    Export:
+      Name: !Sub 'S3-${Estudiante}-BucketName'
+  BucketArn:
+    Description: ARN del bucket S3.
+    Value: !GetAtt BucketApp.Arn
+    Export:
+      Name: !Sub 'S3-${Estudiante}-BucketArn'
+  AppPrefix:
+    Description: Carpeta de los .zip de la aplicacion web.
+    Value: !Sub 's3://${BucketApp}/app/'
+  LogsDeployPrefix:
+    Description: Carpeta de los logs del despliegue.
+    Value: !Sub 's3://${BucketApp}/logs/deploy/'
+  LogsDebugPrefix:
+    Description: Carpeta de los logs de depuracion.
+    Value: !Sub 's3://${BucketApp}/logs/debug/'
