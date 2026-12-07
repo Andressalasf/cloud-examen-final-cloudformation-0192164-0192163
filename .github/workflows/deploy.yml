@@ -9,6 +9,7 @@ on:
 env:
   AWS_REGION: us-east-1
   ESTUDIANTE: Andres-Salas-0192164
+  ESTUDIANTE2: Javier-Quintero-0192163
   REPO_WEB: Andressalasf/cloud-examen-final-web-0192164-0192163
 
 jobs:
@@ -75,4 +76,42 @@ jobs:
             --stack-name "SecurityGroups-${ESTUDIANTE}" \
             --template-file templates/security.yml \
             --parameter-overrides Estudiante="$ESTUDIANTE" VpcId="$VPC_ID" \
+            --no-fail-on-empty-changeset
+
+      # Subredes de la VPC por defecto solo en zonas que ofrecen el tipo de instancia
+      # (t3.micro no existe en todas las zonas de us-east-1).
+      - name: Obtener subredes
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+          AZS=$(aws ec2 describe-instance-type-offerings --location-type availability-zone \
+            --filters Name=instance-type,Values=t3.micro --query 'InstanceTypeOfferings[].Location' --output text | tr '\t' ',')
+          SUBNETS=$(aws ec2 describe-subnets \
+            --filters Name=vpc-id,Values="$VPC_ID" Name=default-for-az,Values=true Name=availability-zone,Values="$AZS" \
+            --query 'Subnets[].SubnetId' --output text | tr '\t' ',')
+          echo "SUBNETS=$SUBNETS" >> "$GITHUB_ENV"
+          echo "SUBNET_EC2=${SUBNETS%%,*}" >> "$GITHUB_ENV"
+
+      - name: Deploy EC2 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "EC2-${ESTUDIANTE2}" \
+            --template-file templates/ec2.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE2" EstudianteInt1="$ESTUDIANTE" SubnetId="$SUBNET_EC2" \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy ALB-ASG Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "ALB-ASG-${ESTUDIANTE2}" \
+            --template-file templates/alb-asg.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE2" EstudianteInt1="$ESTUDIANTE" Subnets="$SUBNETS" \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy Automation Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "Automation-${ESTUDIANTE2}" \
+            --template-file templates/automation.yml \
+            --parameter-overrides Estudiante="$ESTUDIANTE2" \
+            --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
