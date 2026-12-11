@@ -107,6 +107,39 @@ jobs:
             --parameter-overrides Estudiante="$ESTUDIANTE2" EstudianteInt1="$ESTUDIANTE" Subnets="$SUBNETS" \
             --no-fail-on-empty-changeset
 
+      # Si el Launch Template cambio de version, se reemplazan las instancias del ASG
+      # (las activas y las del Warm Pool) para que descarguen la aplicacion nueva.
+      - name: Instance Refresh del ASG
+        run: |
+          ASG="ASG-${ESTUDIANTE2}"
+          VERSION=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+            --query 'AutoScalingGroups[0].LaunchTemplate.Version' --output text)
+          VIEJAS=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+            --query "length(AutoScalingGroups[0].Instances[?LaunchTemplate.Version!='${VERSION}'])" --output text)
+          VIEJAS_WP=$(aws autoscaling describe-warm-pool --auto-scaling-group-name "$ASG" \
+            --query "length(Instances[?LaunchTemplate.Version!='${VERSION}'])" --output text)
+          echo "Version del Launch Template: $VERSION. Instancias con otra version: $VIEJAS activas, $VIEJAS_WP en Warm Pool."
+          if [ "$VIEJAS" = "0" ] && [ "$VIEJAS_WP" = "0" ]; then
+            echo "Todas las instancias ya usan la version $VERSION."
+            exit 0
+          fi
+          ID=$(aws autoscaling start-instance-refresh --auto-scaling-group-name "$ASG" \
+            --preferences '{"MinHealthyPercentage":50,"InstanceWarmup":60}' \
+            --query InstanceRefreshId --output text)
+          echo "Instance refresh iniciado: $ID"
+          for i in $(seq 1 60); do
+            ESTADO=$(aws autoscaling describe-instance-refreshes --auto-scaling-group-name "$ASG" \
+              --instance-refresh-ids "$ID" --query 'InstanceRefreshes[0].[Status,PercentageComplete]' --output text)
+            echo "$(date +%H:%M:%S) $ESTADO"
+            case "$ESTADO" in
+              Successful*) exit 0 ;;
+              Failed*|Cancelled*|Rollback*) exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "El instance refresh no termino a tiempo."
+          exit 1
+
       - name: Deploy Automation Stack
         run: |
           aws cloudformation deploy \
