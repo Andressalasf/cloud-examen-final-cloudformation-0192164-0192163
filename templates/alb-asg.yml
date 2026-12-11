@@ -26,7 +26,7 @@ Parameters:
     Description: AMI de Amazon Linux 2023 desde el parametro publico de SSM.
   VersionApp:
     Type: String
-    Default: v2
+    Default: v3
     Description: Version de la aplicacion que publica el Launch Template.
 
 Resources:
