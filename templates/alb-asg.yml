@@ -24,12 +24,17 @@ Parameters:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
     Description: AMI de Amazon Linux 2023 desde el parametro publico de SSM.
+  VersionApp:
+    Type: String
+    Default: v2
+    Description: Version de la aplicacion que publica el Launch Template.
 
 Resources:
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateName: !Sub 'LT-${Estudiante}'
+      VersionDescription: !Sub 'Aplicacion web ${VersionApp}'
       LaunchTemplateData:
         ImageId: !Ref LatestAmiId
         InstanceType: !Ref InstanceType
@@ -48,6 +53,8 @@ Resources:
             Tags:
               - Key: Name
                 Value: !Sub 'ASG-${Estudiante}'
+              - Key: Version
+                Value: !Ref VersionApp
         UserData:
           Fn::Base64: !Sub
             - |
@@ -76,7 +83,7 @@ Resources:
               <head><meta charset="utf-8"><title>Estado - ASG-${Estudiante}</title></head>
               <body>
                 <h1>Despliegue OK</h1>
-                <p>Version: v1</p>
+                <p>Version: ${VersionApp}</p>
                 <p>Instance ID: ${!INSTANCE_ID}</p>
                 <p>IP privada: ${!IP_PRIVADA}</p>
                 <p>Fecha: $(date)</p>
